@@ -70,6 +70,16 @@ if (!hasColumn('messages', 'parent_id')) {
   `);
 }
 
+// Accounts: role = admin | member, status = pending | active | disabled. Existing users stay active.
+if (!hasColumn('users', 'role')) {
+  db.exec(`
+    ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
+    ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+  `);
+  // The oldest existing account becomes the first admin.
+  db.exec("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users)");
+}
+
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_messages_parent ON messages(parent_id, id);
 

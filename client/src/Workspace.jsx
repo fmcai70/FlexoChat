@@ -4,6 +4,7 @@ import { api, getToken } from './api.js';
 import { APP_NAME, channelLabel } from './util.js';
 import { mentionsMe, plainText } from './format.jsx';
 import Sidebar from './Sidebar.jsx';
+import { ChangePasswordDialog, ManagePeopleDialog } from './Admin.jsx';
 import ChannelView from './ChannelView.jsx';
 import ThreadPanel from './ThreadPanel.jsx';
 import SearchPanel from './SearchPanel.jsx';
@@ -22,7 +23,7 @@ function merge(a, b) {
 
 const patchItems = (items, id, fn) => items.map((m) => (m.id === id ? fn(m) : m));
 
-export default function Workspace({ me, onLogout }) {
+export default function Workspace({ me, onMeChange, onLogout }) {
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [users, setUsers] = useState({});
   const [channels, setChannels] = useState([]);
@@ -37,6 +38,9 @@ export default function Workspace({ me, onLogout }) {
   const [lightbox, setLightbox] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [connected, setConnected] = useState(true);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [accountsVersion, setAccountsVersion] = useState(0);
+  const isAdmin = me.role === 'admin';
 
   const socketRef = useRef(null);
   const activeRef = useRef(activeId);
@@ -138,7 +142,11 @@ export default function Workspace({ me, onLogout }) {
       if (activeRef.current) loadMessages(activeRef.current);
       if (threadRef.current) loadThread(threadRef.current.parentId);
     });
-    s.on('disconnect', () => setConnected(false));
+    s.on('disconnect', (reason) => {
+      setConnected(false);
+      // The server dropped us (account disabled or role changed): reconnect to re-check the account.
+      if (reason === 'io server disconnect') setTimeout(() => s.connect(), 500);
+    });
     s.on('connect_error', (err) => {
       setConnected(false);
       if (err.message === 'unauthorized') onLogoutRef.current();
@@ -154,6 +162,13 @@ export default function Workspace({ me, onLogout }) {
       })
     );
     s.on('user:new', (u) => setUsers((p) => ({ ...p, [u.id]: u })));
+    s.on('users:changed', () => {
+      loadUsers().catch(() => {});
+      api('/me')
+        .then((r) => onMeChange?.(r.user))
+        .catch(() => {});
+    });
+    s.on('accounts:changed', () => setAccountsVersion((v) => v + 1));
     s.on('channels:changed', () => loadChannels().catch(() => {}));
 
     s.on('message:new', (msg) => {
@@ -386,6 +401,14 @@ export default function Workspace({ me, onLogout }) {
     [typing, activeId, me.id]
   );
 
+  // Admins see how many sign-ups are waiting.
+  useEffect(() => {
+    if (!isAdmin) return setPendingCount(0);
+    api('/admin/pending-count')
+      .then((r) => setPendingCount(r.count))
+      .catch(() => {});
+  }, [isAdmin, accountsVersion]);
+
   return (
     <div className="workspace">
       <Sidebar
@@ -400,6 +423,10 @@ export default function Workspace({ me, onLogout }) {
         onBrowse={() => setDialog('browse')}
         onNewDm={() => setDialog('newDm')}
         onLogout={onLogout}
+        isAdmin={isAdmin}
+        pendingCount={pendingCount}
+        onManagePeople={() => setDialog('people')}
+        onChangePassword={() => setDialog('password')}
       />
 
       <main className="main">
@@ -489,6 +516,10 @@ export default function Workspace({ me, onLogout }) {
         </div>
       )}
 
+      {dialog === 'people' && isAdmin && (
+        <ManagePeopleDialog me={me} refreshKey={accountsVersion} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'password' && <ChangePasswordDialog onClose={() => setDialog(null)} />}
       {dialog === 'newChannel' && (
         <NewChannelDialog
           onClose={() => setDialog(null)}

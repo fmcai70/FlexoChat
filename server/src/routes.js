@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import multer from 'multer';
-import { requireAuth, signToken } from './auth.js';
+import { rateLimit, requireAdmin, requireAuth, signToken } from './auth.js';
 import { UPLOAD_DIR } from './db.js';
 import * as store from './store.js';
 
@@ -36,6 +36,15 @@ const str = (v) => (typeof v === 'string' ? v : '');
 const room = (channelId) => `ch:${channelId}`;
 const userRoom = (userId) => `user:${userId}`;
 
+const MINUTE = 60 * 1000;
+// Per IP: 20 sign-in attempts / 15 min; per email: 10 / 15 min; sign-ups: 10 / hour.
+const loginByIp = rateLimit({ windowMs: 15 * MINUTE, max: 20, key: (req) => req.ip });
+const loginByEmail = rateLimit({ windowMs: 15 * MINUTE, max: 10, key: (req) => str(req.body?.email).trim().toLowerCase() });
+const signupByIp = rateLimit({ windowMs: 60 * MINUTE, max: 10, key: (req) => req.ip, message: 'Too many sign-ups from this network. Try again later.' });
+
+const PENDING_MESSAGE = 'Your account is waiting for an admin to approve it.';
+const DISABLED_MESSAGE = 'This account has been disabled. Contact your admin.';
+
 export function createApiRouter(io) {
   const r = Router();
 
@@ -63,7 +72,7 @@ export function createApiRouter(io) {
     res.json({ allowedEmailDomain: ALLOWED_DOMAIN || null, maxUploadMb: MAX_UPLOAD_MB, reactions: store.REACTION_EMOJIS })
   );
 
-  r.post('/auth/register', async (req, res) => {
+  r.post('/auth/register', signupByIp, async (req, res) => {
     const email = str(req.body?.email).trim().toLowerCase();
     const name = str(req.body?.name).trim();
     const password = str(req.body?.password);
@@ -77,16 +86,22 @@ export function createApiRouter(io) {
 
     const passwordHash = await bcrypt.hash(password, 10);
     const user = store.createUser({ email, name, passwordHash });
+    if (user.status !== 'active') {
+      io.to('admins').emit('accounts:changed');
+      return res.status(202).json({ pending: true, message: PENDING_MESSAGE });
+    }
     io.emit('user:new', store.publicUser(user));
     res.status(201).json({ token: signToken(user.id), user: store.publicUser(user) });
   });
 
-  r.post('/auth/login', async (req, res) => {
+  r.post('/auth/login', loginByIp, loginByEmail, async (req, res) => {
     const email = str(req.body?.email).trim().toLowerCase();
     const password = str(req.body?.password);
     const user = store.getUserByEmail(email);
     if (!user || !(await bcrypt.compare(password, user.password_hash)))
       throw new HttpError(401, 'Incorrect email or password');
+    if (user.status === 'pending') throw new HttpError(403, PENDING_MESSAGE);
+    if (user.status !== 'active') throw new HttpError(403, DISABLED_MESSAGE);
     res.json({ token: signToken(user.id), user: store.publicUser(user) });
   });
 
@@ -113,6 +128,77 @@ export function createApiRouter(io) {
 
   r.get('/me', (req, res) => res.json({ user: store.publicUser(req.user) }));
   r.get('/users', (_req, res) => res.json({ users: store.listUsers() }));
+
+  r.post('/me/password', async (req, res) => {
+    const current = str(req.body?.currentPassword);
+    const next = str(req.body?.newPassword);
+    if (!(await bcrypt.compare(current, req.user.password_hash))) throw new HttpError(400, 'Current password is incorrect');
+    if (next.length < 8) throw new HttpError(400, 'New password must be at least 8 characters');
+    store.setPassword(req.user.id, await bcrypt.hash(next, 10));
+    res.json({ ok: true });
+  });
+
+  // ---------- admin: accounts ----------
+
+  const notifyAccounts = () => io.to('admins').emit('accounts:changed');
+  const kick = (userId) => io.in(userRoom(userId)).disconnectSockets(true);
+
+  r.get('/admin/accounts', requireAdmin, (_req, res) => res.json({ accounts: store.listAccounts() }));
+
+  r.post('/admin/accounts/:id/approve', requireAdmin, (req, res) => {
+    const user = store.setStatus(Number(req.params.id), 'active');
+    io.emit('user:new', store.publicUser(user));
+    io.emit('channels:changed'); // member counts (#general) changed
+    notifyAccounts();
+    res.json({ ok: true });
+  });
+
+  r.post('/admin/accounts/:id/disable', requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    if (id === req.user.id) throw new HttpError(400, "You can't disable your own account");
+    store.setStatus(id, 'disabled');
+    kick(id);
+    io.emit('users:changed');
+    notifyAccounts();
+    res.json({ ok: true });
+  });
+
+  r.post('/admin/accounts/:id/enable', requireAdmin, (req, res) => {
+    const user = store.setStatus(Number(req.params.id), 'active');
+    io.emit('user:new', store.publicUser(user));
+    io.emit('channels:changed'); // member counts (#general) changed
+    notifyAccounts();
+    res.json({ ok: true });
+  });
+
+  r.post('/admin/accounts/:id/role', requireAdmin, (req, res) => {
+    const role = req.body?.role === 'admin' ? 'admin' : 'member';
+    const id = Number(req.params.id);
+    if (id === req.user.id && role !== 'admin') throw new HttpError(400, "You can't remove your own admin role");
+    store.setRole(id, role);
+    kick(id); // reconnect so their admin room membership is refreshed
+    io.emit('users:changed');
+    notifyAccounts();
+    res.json({ ok: true });
+  });
+
+  r.post('/admin/accounts/:id/reset-password', requireAdmin, async (req, res) => {
+    const user = store.getUser(Number(req.params.id));
+    if (!user) throw new HttpError(404, 'User not found');
+    // Readable temporary password, e.g. "flexo-7k2m-9qpd"; shown once to the admin.
+    const part = () => crypto.randomBytes(3).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, 'x').slice(0, 4);
+    const temp = `flexo-${part()}-${part()}`;
+    store.setPassword(user.id, await bcrypt.hash(temp, 10));
+    res.json({ temporaryPassword: temp });
+  });
+
+  r.delete('/admin/accounts/:id', requireAdmin, (req, res) => {
+    store.deletePendingUser(Number(req.params.id));
+    notifyAccounts();
+    res.json({ ok: true });
+  });
+
+  r.get('/admin/pending-count', requireAdmin, (_req, res) => res.json({ count: store.pendingCount() }));
 
   // ---------- channels ----------
 
@@ -165,7 +251,7 @@ export function createApiRouter(io) {
     const { channel } = loadChannel(req);
     if (channel.is_dm) throw new HttpError(400, "You can't add people to a direct message");
     const target = store.getUser(Number(req.body?.userId));
-    if (!target) throw new HttpError(404, 'User not found');
+    if (!target || target.status !== 'active') throw new HttpError(404, 'User not found');
     store.addMember(channel.id, target.id);
     attach(target.id, channel.id);
     io.to(room(channel.id)).emit('channels:changed');
@@ -231,7 +317,7 @@ export function createApiRouter(io) {
 
   r.post('/dms', (req, res) => {
     const other = store.getUser(Number(req.body?.userId));
-    if (!other) throw new HttpError(404, 'User not found');
+    if (!other || other.status !== 'active') throw new HttpError(404, 'User not found');
     const { id, created } = store.findOrCreateDm(req.user.id, other.id);
     if (created) {
       attach(req.user.id, id);

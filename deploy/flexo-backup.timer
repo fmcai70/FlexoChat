@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Flexo Chat backup every night at 2:00 AM
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

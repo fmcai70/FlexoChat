@@ -1,0 +1,6 @@
+[Unit]
+Description=Flexo Chat nightly backup
+
+[Service]
+Type=oneshot
+ExecStart=/opt/flexo-chat/deploy/backup.sh

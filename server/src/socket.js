@@ -18,6 +18,7 @@ export function setupSocket(io) {
   io.on('connection', (socket) => {
     const me = socket.data.user;
     socket.join(`user:${me.id}`);
+    if (me.role === 'admin') socket.join('admins');
     for (const channelId of store.userChannelIds(me.id)) socket.join(`ch:${channelId}`);
 
     const count = (online.get(me.id) || 0) + 1;

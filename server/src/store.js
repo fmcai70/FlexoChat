@@ -12,23 +12,88 @@ const placeholders = (arr) => arr.map(() => '?').join(',');
 
 // ---------- users ----------
 
-export const publicUser = (u) => u && { id: u.id, email: u.email, name: u.name, title: u.title };
+export const publicUser = (u) => u && { id: u.id, email: u.email, name: u.name, title: u.title, role: u.role };
 
 export const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 export const getUserByEmail = (email) => db.prepare('SELECT * FROM users WHERE email = ?').get(email);
 export const listUsers = () =>
-  db.prepare('SELECT * FROM users ORDER BY name COLLATE NOCASE').all().map(publicUser);
+  db.prepare("SELECT * FROM users WHERE status = 'active' ORDER BY name COLLATE NOCASE").all().map(publicUser);
 
+// New sign-ups wait for an admin unless REQUIRE_APPROVAL=false.
+const REQUIRE_APPROVAL = (process.env.REQUIRE_APPROVAL ?? 'true').toLowerCase() !== 'false';
+// If set, only this email can claim the first admin account (stops a stranger grabbing it).
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+
+const activeAdminCount = () =>
+  db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'").get().n;
+
+const joinGeneral = (userId) => {
+  const general = db.prepare("SELECT id FROM channels WHERE name = 'general'").get();
+  if (general) addMember(general.id, userId);
+};
+
+/** The first account becomes an active admin; later ones are pending until approved. */
 export function createUser({ email, name, passwordHash }) {
   return tx(() => {
+    const firstAdmin = activeAdminCount() === 0 && (!ADMIN_EMAIL || email.toLowerCase() === ADMIN_EMAIL);
+    const role = firstAdmin ? 'admin' : 'member';
+    const status = firstAdmin || !REQUIRE_APPROVAL ? 'active' : 'pending';
     const { lastInsertRowid } = db
-      .prepare('INSERT INTO users (email, name, password_hash, created_at) VALUES (?, ?, ?, ?)')
-      .run(email, name, passwordHash, now());
+      .prepare('INSERT INTO users (email, name, password_hash, created_at, role, status) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(email, name, passwordHash, now(), role, status);
     const id = Number(lastInsertRowid);
-    const general = db.prepare("SELECT id FROM channels WHERE name = 'general'").get();
-    if (general) addMember(general.id, id);
+    if (status === 'active') joinGeneral(id);
     return getUser(id);
   });
+}
+
+// ---------- account administration ----------
+
+export const listAccounts = () =>
+  db
+    .prepare(
+      `SELECT id, email, name, title, role, status, created_at AS createdAt FROM users
+       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, name COLLATE NOCASE`
+    )
+    .all();
+
+export const pendingCount = () => db.prepare("SELECT COUNT(*) AS n FROM users WHERE status = 'pending'").get().n;
+
+export function setStatus(userId, status) {
+  return tx(() => {
+    const user = getUser(userId);
+    if (!user) throw new HttpError(404, 'User not found');
+    if (status !== 'active' && user.role === 'admin' && user.status === 'active' && activeAdminCount() <= 1) {
+      throw new HttpError(400, "You can't disable the last admin");
+    }
+    db.prepare('UPDATE users SET status = ? WHERE id = ?').run(status, userId);
+    if (status === 'active') joinGeneral(userId);
+    return getUser(userId);
+  });
+}
+
+export function setRole(userId, role) {
+  return tx(() => {
+    const user = getUser(userId);
+    if (!user) throw new HttpError(404, 'User not found');
+    if (role !== 'admin' && user.role === 'admin' && activeAdminCount() <= 1) {
+      throw new HttpError(400, 'There must be at least one admin');
+    }
+    db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, userId);
+    return getUser(userId);
+  });
+}
+
+/** Reject a sign-up: only pending accounts (which have no messages) can be deleted. */
+export function deletePendingUser(userId) {
+  const user = getUser(userId);
+  if (!user) throw new HttpError(404, 'User not found');
+  if (user.status !== 'pending') throw new HttpError(400, 'Only pending sign-ups can be rejected');
+  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+}
+
+export function setPassword(userId, passwordHash) {
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, userId);
 }
 
 /** Find a user from a search filter like "maria", "mariasantos" or "maria.santos@". */

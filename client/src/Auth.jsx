@@ -8,6 +8,7 @@ export default function Auth({ onAuth }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [domain, setDomain] = useState(null);
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
     api('/config')
@@ -20,11 +21,18 @@ export default function Auth({ onAuth }) {
   async function submit(e) {
     e.preventDefault();
     setError('');
+    setNotice('');
     setBusy(true);
     try {
       const path = mode === 'login' ? '/auth/login' : '/auth/register';
-      const { token, user } = await api(path, { method: 'POST', body: form });
-      onAuth(token, user);
+      const res = await api(path, { method: 'POST', body: form });
+      if (res.pending) {
+        setMode('login');
+        setForm((f) => ({ ...f, password: '' }));
+        setNotice(`Thanks, ${form.name.split(' ')[0]}! ${res.message} You can sign in once you're approved.`);
+        return;
+      }
+      onAuth(res.token, res.user);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -68,6 +76,7 @@ export default function Auth({ onAuth }) {
             required
           />
         </label>
+        {notice && <div className="form-notice">{notice}</div>}
         {error && <div className="form-error">{error}</div>}
         <button className="btn primary wide" disabled={busy}>
           {busy ? 'Please wait…' : isLogin ? 'Sign in' : 'Create account'}
@@ -80,6 +89,7 @@ export default function Auth({ onAuth }) {
             onClick={() => {
               setMode(isLogin ? 'register' : 'login');
               setError('');
+              setNotice('');
             }}
           >
             {isLogin ? 'Create an account' : 'Sign in'}

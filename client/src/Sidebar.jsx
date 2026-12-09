@@ -14,6 +14,10 @@ export default function Sidebar({
   onBrowse,
   onNewDm,
   onLogout,
+  isAdmin,
+  pendingCount,
+  onManagePeople,
+  onChangePassword,
 }) {
   const [notifPerm, setNotifPerm] = useState(() => ('Notification' in window ? Notification.permission : 'denied'));
   const [query, setQuery] = useState('');
@@ -103,12 +107,22 @@ export default function Sidebar({
         </button>
       )}
 
+      {isAdmin && (
+        <button className="side-admin" onClick={onManagePeople}>
+          👥 Manage people
+          {pendingCount > 0 && <span className="badge">{pendingCount}</span>}
+        </button>
+      )}
+
       <div className="side-footer">
         <Avatar user={me} size={30} />
         <div className="side-me">
           <div className="side-me-name">{me.name}</div>
           <div className="side-me-email">{me.email}</div>
         </div>
+        <button className="icon-btn light" title="Change password" onClick={onChangePassword}>
+          ⚙
+        </button>
         <button className="icon-btn light" title="Sign out" onClick={onLogout}>
           ⎋
         </button>

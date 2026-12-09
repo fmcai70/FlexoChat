@@ -148,6 +148,10 @@ function seed() {
       ids[key] = Number(lastInsertRowid);
     }
 
+    // Previews need someone who can approve sign-ups: Ramon becomes admin if there is none yet.
+    const hasAdmin = db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND status = 'active'").get();
+    if (!hasAdmin) db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(ids.ramon);
+
     const channelIds = { general: db.prepare("SELECT id FROM channels WHERE name = 'general'").get().id };
     for (const key of Object.keys(ids)) addMember(channelIds.general, ids[key]);
 
@@ -213,6 +217,7 @@ function seed() {
 
     console.log(`Added ${Object.keys(ids).length} demo people, ${CHANNELS.length} channels, ${count} messages.`);
     console.log(`Sign in as any of them with their email (e.g. ${emailOf('maria')}); the password is in server/scripts/seed-demo.js.`);
+    console.log(`${PEOPLE.ramon.name} (${emailOf('ramon')}) is an admin if no admin existed before.`);
   });
 }
 

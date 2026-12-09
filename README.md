@@ -91,6 +91,12 @@ npm run seed:demo -- --remove
 | `TOKEN_TTL` | `30d` | How long a login lasts |
 | `DATA_DIR` | `server/data` | Where the SQLite database and uploaded files live |
 | `MAX_UPLOAD_MB` | `25` | Largest file people can share |
+| `REQUIRE_APPROVAL` | `true` | New sign-ups wait until an admin approves them |
+| `ADMIN_EMAIL` | *(none)* | If set, only this email can claim the first admin account |
+| `HOST` | *(all interfaces)* | Set `127.0.0.1` behind a reverse proxy |
+| `TRUST_PROXY` | `loopback` | Which proxies to trust for the visitor's IP (Express `trust proxy`) |
+
+Settings can also go in a `.env` file in the project folder (see `.env.example`).
 
 Example:
 
@@ -115,12 +121,18 @@ client/src/
   Sidebar.jsx, ChannelView.jsx, Dialogs.jsx, Auth.jsx
 ```
 
-## Before going company-wide
+## Accounts and admins
 
-- Put it behind **HTTPS** (for example IIS, Caddy, or nginx as a reverse proxy). Passwords and tokens must not travel in plain HTTP outside a trusted LAN.
-- Set `ALLOWED_EMAIL_DOMAIN` so only staff can sign up.
-- Add login rate limiting and an admin role (deactivate users, manage channels).
+- The **first account** created becomes the admin (or only `ADMIN_EMAIL`, if set).
+- Later sign-ups wait for approval. Admins use **👥 Manage people** (bottom-left) to approve or reject sign-ups, disable people who leave, make other admins, and reset forgotten passwords (a temporary password is shown once).
+- Everyone can change their password with **⚙** next to their name.
+- Logins and sign-ups are rate-limited.
+
+## Deploying
+
+- **Real server:** see [DEPLOY.md](DEPLOY.md) (Hostinger VPS, Ubuntu 24.04, Caddy HTTPS, nightly OneDrive backups).
+- **Temporary online preview:** see [docs/CODESPACES.md](docs/CODESPACES.md) (GitHub Codespaces, with demo data).
 
 ## Possible next features
 
-Group DMs · user groups (`@production`) · guest accounts · admin console · audit log · AI summaries · SAP Business One bot · huddles (calls) · password reset by email · Microsoft 365 / Google SSO · mobile-friendly layout / PWA.
+Group DMs · user groups (`@production`) · guest accounts · audit log · AI summaries · SAP Business One bot · huddles (calls) · password reset by email · Microsoft 365 / Google SSO · mobile-friendly layout / PWA.

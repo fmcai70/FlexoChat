@@ -1,0 +1,28 @@
+[Unit]
+Description=Flexo Chat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=flexo
+Group=flexo
+WorkingDirectory=/opt/flexo-chat/server
+EnvironmentFile=/etc/flexo-chat.env
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/index.js
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+
+# Sandboxing: the app can only write to its data folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/flexo-chat
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

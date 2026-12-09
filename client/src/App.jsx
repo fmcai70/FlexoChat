@@ -30,6 +30,7 @@ export default function App() {
   return (
     <Workspace
       me={me}
+      onMeChange={setMe}
       onLogout={() => {
         setToken(null);
         setMe(null);

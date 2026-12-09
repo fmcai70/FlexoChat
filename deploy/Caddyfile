@@ -1,0 +1,17 @@
+# Flexo Chat — Caddy reverse proxy with automatic HTTPS (Let's Encrypt).
+# setup-vps.sh replaces __DOMAIN__ and installs this as /etc/caddy/Caddyfile.
+__DOMAIN__ {
+	encode zstd gzip
+
+	# Uploads are capped at 25 MB by the app; allow a little overhead here.
+	request_body {
+		max_size 30MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3000
+}
