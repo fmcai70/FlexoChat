@@ -1,25 +1,24 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { formatDay, formatTime } from './util.js';
-import { Avatar, PresenceDot } from './ui.jsx';
+import { formatDay } from './util.js';
+import { PresenceDot } from './ui.jsx';
+import Message from './Message.jsx';
+import Composer from './Composer.jsx';
 
-const URL_RE = /(https?:\/\/[^\s<]+[^\s<.,:;"')\]])/g;
 const GROUP_WINDOW = 5 * 60 * 1000;
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
 
-function renderBody(text) {
-  // split() with a capture group puts the URLs at odd indexes.
-  return text.split(URL_RE).map((part, i) =>
-    i % 2 ? (
-      <a key={i} href={part} target="_blank" rel="noopener noreferrer">
-        {part}
-      </a>
-    ) : (
-      part
-    )
+/** Should message i be visually grouped under the previous one? */
+export function isGrouped(items, i) {
+  const before = items[i - 1];
+  const m = items[i];
+  return (
+    !!before &&
+    sameDay(before.createdAt, m.createdAt) &&
+    before.userId === m.userId &&
+    !before.deleted &&
+    !before.replyCount &&
+    m.createdAt - before.createdAt < GROUP_WINDOW
   );
-}
-
-function sameDay(a, b) {
-  return new Date(a).toDateString() === new Date(b).toDateString();
 }
 
 export default function ChannelView({
@@ -30,24 +29,34 @@ export default function ChannelView({
   online,
   state,
   typingIds,
+  highlightId,
+  reactionEmojis,
+  maxUploadMb,
   draft,
   onDraftChange,
   onLoadOlder,
+  onLoadNewer,
+  onJumpToLatest,
   onSend,
   onEdit,
   onDelete,
+  onToggleReaction,
+  onReply,
   onTyping,
   onSetTopic,
   onAddPeople,
   onLeave,
   onOpenDm,
+  onOpenImage,
 }) {
   const items = state?.items ?? [];
   const listRef = useRef(null);
-  const nearBottom = useRef(true);
+  const composerRef = useRef(null);
+  const nearBottom = useRef(!highlightId);
   const prev = useRef({ firstId: null, height: 0 });
-  const [editingId, setEditingId] = useState(null);
+  const scrolledTo = useRef(null);
   const [error, setError] = useState('');
+  const [dragging, setDragging] = useState(false);
 
   // Keep the view pinned to the bottom for new messages, and keep position when older ones load.
   useLayoutEffect(() => {
@@ -63,11 +72,36 @@ export default function ChannelView({
     prev.current = { firstId, height: el.scrollHeight };
   }, [items]);
 
+  // Images change height after they load; stay pinned to the bottom if we were there.
+  useEffect(() => {
+    const el = listRef.current;
+    const onImageLoad = () => {
+      if (nearBottom.current) el.scrollTop = el.scrollHeight;
+      prev.current.height = el.scrollHeight;
+    };
+    el.addEventListener('load', onImageLoad, true); // capture: load events don't bubble
+    return () => el.removeEventListener('load', onImageLoad, true);
+  }, []);
+
+  // Jumping to a search result: scroll it into view once it's loaded.
+  useEffect(() => {
+    if (!highlightId || scrolledTo.current === highlightId) return;
+    const node = listRef.current?.querySelector(`[data-id="${highlightId}"]`);
+    if (!node) return;
+    nearBottom.current = false;
+    node.scrollIntoView({ block: 'center' });
+    prev.current.height = listRef.current.scrollHeight;
+    scrolledTo.current = highlightId;
+  }, [highlightId, items]);
+
   function onScroll() {
     const el = listRef.current;
-    nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    nearBottom.current = fromBottom < 80 && !state?.hasNewer;
     prev.current.height = el.scrollHeight;
-    if (el.scrollTop < 80 && state?.hasMore && !state.loading && items.length) onLoadOlder(items[0].id);
+    if (state?.loading || !items.length) return;
+    if (el.scrollTop < 80 && state.hasMore) onLoadOlder(items[0].id);
+    else if (fromBottom < 80 && state.hasNewer) onLoadNewer(items.at(-1).id);
   }
 
   async function run(action) {
@@ -85,7 +119,26 @@ export default function ChannelView({
   const placeholder = channel.isDm ? `Message ${title}` : `Message #${channel.name}`;
 
   return (
-    <section className="channel">
+    <section
+      className="channel"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDragging(false);
+        composerRef.current?.addFiles(e.dataTransfer.files);
+      }}
+    >
+      {dragging && <div className="drop-overlay">Drop files to share in {channel.isDm ? title : `#${channel.name}`}</div>}
+
       <header className="channel-header">
         <div className="ch-title">
           {channel.isDm ? (
@@ -112,7 +165,7 @@ export default function ChannelView({
             {channel.topic || 'Add a topic'}
           </button>
         )}
-        {dmUser && <span className="ch-topic static">{dmUser.email}</span>}
+        {dmUser && <span className="ch-topic static">{dmUser.title || dmUser.email}</span>}
         <div className="spacer" />
         {!channel.isDm && (
           <>
@@ -122,10 +175,7 @@ export default function ChannelView({
             <button className="btn small" onClick={onAddPeople}>
               Add people
             </button>
-            <button
-              className="btn small"
-              onClick={() => window.confirm(`Leave #${channel.name}?`) && run(onLeave)}
-            >
+            <button className="btn small" onClick={() => window.confirm(`Leave #${channel.name}?`) && run(onLeave)}>
               Leave
             </button>
           </>
@@ -148,8 +198,6 @@ export default function ChannelView({
         {items.map((m, i) => {
           const before = items[i - 1];
           const newDay = !before || !sameDay(before.createdAt, m.createdAt);
-          const grouped =
-            !newDay && before.userId === m.userId && m.createdAt - before.createdAt < GROUP_WINDOW;
           return (
             <Fragment key={m.id}>
               {newDay && (
@@ -159,22 +207,34 @@ export default function ChannelView({
               )}
               <Message
                 m={m}
-                user={users[m.userId]}
-                grouped={grouped}
-                mine={m.userId === me.id}
-                editing={editingId === m.id}
-                onStartEdit={() => setEditingId(m.id)}
-                onCancelEdit={() => setEditingId(null)}
-                onSaveEdit={async (body) => {
-                  if (body === m.body || (await run(() => onEdit(m.id, body)))) setEditingId(null);
-                }}
-                onDelete={() => window.confirm('Delete this message?') && run(() => onDelete(m.id))}
+                users={users}
+                me={me}
+                grouped={isGrouped(items, i)}
+                highlighted={m.id === highlightId}
+                reactionEmojis={reactionEmojis}
+                onReply={onReply}
+                onToggleReaction={(id, emoji) => run(() => onToggleReaction(id, emoji))}
+                onEdit={(id, body) => run(() => onEdit(id, body))}
+                onDelete={(id) => window.confirm('Delete this message?') && run(() => onDelete(id))}
                 onOpenDm={onOpenDm}
+                onOpenImage={onOpenImage}
               />
             </Fragment>
           );
         })}
       </div>
+
+      {state?.hasNewer && (
+        <button
+          className="jump-latest"
+          onClick={() => {
+            nearBottom.current = true;
+            onJumpToLatest();
+          }}
+        >
+          Jump to latest messages ↓
+        </button>
+      )}
 
       <div className="typing-row">{typingText(typingIds, users)}</div>
       {error && (
@@ -184,16 +244,19 @@ export default function ChannelView({
       )}
       <Composer
         key={channel.id}
+        ref={composerRef}
+        channelId={channel.id}
         placeholder={placeholder}
+        users={users}
+        allowBroadcast={!channel.isDm}
+        maxUploadMb={maxUploadMb}
         draft={draft}
-        onDraftChange={(text) => {
-          onDraftChange(text);
-          if (text) onTyping();
-        }}
-        onSend={async (text) => {
+        onDraftChange={onDraftChange}
+        onTyping={onTyping}
+        onSend={async (body, fileIds) => {
           nearBottom.current = true;
-          onDraftChange('');
-          if (!(await run(() => onSend(text)))) onDraftChange(text);
+          if (state?.hasNewer) onJumpToLatest();
+          return run(() => onSend(body, fileIds));
         }}
       />
     </section>
@@ -206,124 +269,4 @@ function typingText(ids, users) {
   if (names.length === 1) return `${names[0]} is typing…`;
   if (names.length === 2) return `${names[0]} and ${names[1]} are typing…`;
   return 'Several people are typing…';
-}
-
-function Message({ m, user, grouped, mine, editing, onStartEdit, onCancelEdit, onSaveEdit, onDelete, onOpenDm }) {
-  const name = user?.name ?? m.userName;
-  return (
-    <div className={`msg ${grouped ? 'grouped' : ''} ${editing ? 'editing' : ''}`}>
-      <div className="msg-gutter">
-        {grouped ? (
-          <span className="msg-hover-time">{formatTime(m.createdAt)}</span>
-        ) : (
-          <Avatar user={{ id: m.userId, name }} />
-        )}
-      </div>
-      <div className="msg-main">
-        {!grouped && (
-          <div className="msg-head">
-            <button className="msg-author" onClick={() => onOpenDm(m.userId)} title={`Message ${name}`}>
-              {name}
-            </button>
-            <span className="msg-time" title={new Date(m.createdAt).toLocaleString()}>
-              {formatTime(m.createdAt)}
-            </span>
-          </div>
-        )}
-        {editing ? (
-          <EditBox initial={m.body} onCancel={onCancelEdit} onSave={onSaveEdit} />
-        ) : (
-          <div className="msg-body">
-            {renderBody(m.body)}
-            {m.editedAt && <span className="edited"> (edited)</span>}
-          </div>
-        )}
-      </div>
-      {mine && !editing && (
-        <div className="msg-actions">
-          <button onClick={onStartEdit}>Edit</button>
-          <button className="danger" onClick={onDelete}>
-            Delete
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function useAutosize(ref, value) {
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-  }, [ref, value]);
-}
-
-function EditBox({ initial, onCancel, onSave }) {
-  const [text, setText] = useState(initial);
-  const ref = useRef(null);
-  useAutosize(ref, text);
-  useEffect(() => {
-    const el = ref.current;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
-
-  return (
-    <div className="edit-box">
-      <textarea
-        ref={ref}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') onCancel();
-          if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            if (text.trim()) onSave(text.trim());
-          }
-        }}
-      />
-      <div className="edit-actions">
-        <button className="btn small" onClick={onCancel}>
-          Cancel
-        </button>
-        <button className="btn small primary" disabled={!text.trim()} onClick={() => onSave(text.trim())}>
-          Save
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function Composer({ placeholder, draft, onDraftChange, onSend }) {
-  const ref = useRef(null);
-  useAutosize(ref, draft);
-
-  const send = () => {
-    const text = draft.trim();
-    if (text) onSend(text);
-  };
-
-  return (
-    <div className="composer">
-      <textarea
-        ref={ref}
-        rows={1}
-        value={draft}
-        placeholder={placeholder}
-        autoFocus
-        onChange={(e) => onDraftChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            send();
-          }
-        }}
-      />
-      <button className="btn primary send" disabled={!draft.trim()} onClick={send} title="Send (Enter)">
-        Send
-      </button>
-    </div>
-  );
 }

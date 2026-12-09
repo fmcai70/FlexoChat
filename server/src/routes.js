@@ -1,9 +1,33 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import multer from 'multer';
 import { requireAuth, signToken } from './auth.js';
+import { UPLOAD_DIR } from './db.js';
 import * as store from './store.js';
 
 const { HttpError } = store;
+
+export const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB) || 25;
+const BLOCKED_EXTENSIONS = new Set(
+  'exe bat cmd com msi msp ps1 psm1 vbs vbe js jse wsf wsh scr pif cpl dll jar hta lnk reg'.split(' ')
+);
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: UPLOAD_DIR,
+    filename: (_req, _file, cb) => cb(null, crypto.randomUUID()),
+  }),
+  limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    // Browsers send UTF-8 names; busboy decodes them as latin1.
+    file.originalname = Buffer.from(file.originalname, 'latin1').toString('utf8');
+    const ext = path.extname(file.originalname).slice(1).toLowerCase();
+    if (BLOCKED_EXTENSIONS.has(ext)) return cb(new HttpError(400, `.${ext} files can't be shared for security reasons`));
+    cb(null, true);
+  },
+});
 
 const ALLOWED_DOMAIN = (process.env.ALLOWED_EMAIL_DOMAIN || '').trim().toLowerCase().replace(/^@/, '');
 const CHANNEL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
@@ -35,7 +59,9 @@ export function createApiRouter(io) {
 
   // ---------- auth ----------
 
-  r.get('/config', (_req, res) => res.json({ allowedEmailDomain: ALLOWED_DOMAIN || null }));
+  r.get('/config', (_req, res) =>
+    res.json({ allowedEmailDomain: ALLOWED_DOMAIN || null, maxUploadMb: MAX_UPLOAD_MB, reactions: store.REACTION_EMOJIS })
+  );
 
   r.post('/auth/register', async (req, res) => {
     const email = str(req.body?.email).trim().toLowerCase();
@@ -62,6 +88,24 @@ export function createApiRouter(io) {
     if (!user || !(await bcrypt.compare(password, user.password_hash)))
       throw new HttpError(401, 'Incorrect email or password');
     res.json({ token: signToken(user.id), user: store.publicUser(user) });
+  });
+
+  // File downloads use signed, expiring links (so <img> tags work without auth headers).
+  r.get('/files/:id/:name', (req, res) => {
+    const { id } = req.params;
+    if (!store.verifyFileLink(id, req.query.exp, req.query.sig)) throw new HttpError(403, 'This link has expired');
+    const file = store.getFile(id);
+    if (!file || !file.message_id) throw new HttpError(404, 'File not found');
+    const inline = store.isInlineType(file.mime);
+    const encoded = encodeURIComponent(file.name);
+    res.set({
+      'Content-Type': inline ? file.mime : 'application/octet-stream',
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encoded}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, max-age=86400',
+      ...(file.mime === 'application/pdf' ? {} : { 'Content-Security-Policy': "default-src 'none'; img-src 'self'; sandbox" }),
+    });
+    res.sendFile(file.id, { root: UPLOAD_DIR });
   });
 
   // Everything below needs a signed-in user.
@@ -130,10 +174,51 @@ export function createApiRouter(io) {
 
   r.get('/channels/:id/messages', (req, res) => {
     const { channel } = loadChannel(req);
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
-    const before = req.query.before ? Number(req.query.before) : undefined;
-    const messages = store.listMessages(channel.id, { before, limit });
-    res.json({ messages, hasMore: messages.length === limit });
+    const num = (v) => (v ? Number(v) || undefined : undefined);
+    const around = num(req.query.around);
+    const limit = Math.min(Math.max(Number(req.query.limit) || (around ? 25 : 50), 1), 100);
+    res.json(store.listMessages(channel.id, { before: num(req.query.before), after: num(req.query.after), around, limit }));
+  });
+
+  r.post('/channels/:id/files', (req, res, next) => {
+    const { channel } = loadChannel(req);
+    upload.single('file')(req, res, (err) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') return next(new HttpError(413, `Files can be up to ${MAX_UPLOAD_MB} MB`));
+        return next(err instanceof HttpError ? err : new HttpError(400, 'Upload failed'));
+      }
+      if (!req.file) return next(new HttpError(400, 'No file received'));
+      const file = store.createFile({
+        id: req.file.filename,
+        channelId: channel.id,
+        uploaderId: req.user.id,
+        name: req.file.originalname.slice(0, 200) || 'file',
+        mime: req.file.mimetype || 'application/octet-stream',
+        size: req.file.size,
+      });
+      res.status(201).json({ file });
+    });
+  });
+
+  r.get('/messages/:id/thread', (req, res) => {
+    let msg = store.getMessage(Number(req.params.id));
+    if (msg?.parentId) msg = store.getMessage(msg.parentId);
+    if (!msg || !store.isMember(msg.channelId, req.user.id)) throw new HttpError(404, 'Message not found');
+    res.json({ parent: msg, replies: store.listReplies(msg.id) });
+  });
+
+  r.get('/search', (req, res) => {
+    let text = str(req.query.q).trim().slice(0, 200);
+    let channelName = null;
+    let fromUserId = null;
+    text = text.replace(/(?:^|\s)in:#?([a-z0-9_-]+)/gi, (_, name) => ((channelName = name.toLowerCase()), ' '));
+    text = text.replace(/(?:^|\s)from:@?(\S+)/gi, (_, who) => {
+      fromUserId = store.findUserLoose(who)?.id ?? -1;
+      return ' ';
+    });
+    text = text.trim();
+    if (!text && !channelName && !fromUserId) return res.json({ results: [] });
+    res.json({ results: store.searchMessages(req.user.id, { text, channelName, fromUserId }) });
   });
 
   r.post('/channels/:id/read', (req, res) => {

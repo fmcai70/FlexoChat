@@ -9,29 +9,35 @@ export default function Sidebar({
   online,
   activeId,
   onSelect,
+  onSearch,
   onNewChannel,
   onBrowse,
   onNewDm,
   onLogout,
 }) {
   const [notifPerm, setNotifPerm] = useState(() => ('Notification' in window ? Notification.permission : 'denied'));
+  const [query, setQuery] = useState('');
   const regular = channels.filter((c) => !c.isDm);
   const dms = channels
     .filter((c) => c.isDm)
     .sort((a, b) => (users[a.dmUserId]?.name ?? '').localeCompare(users[b.dmUserId]?.name ?? ''));
 
-  const item = (c, label, icon) => (
-    <li key={c.id}>
-      <button
-        className={`side-item ${c.id === activeId ? 'active' : ''} ${c.unread ? 'unread' : ''}`}
-        onClick={() => onSelect(c.id)}
-      >
-        <span className="side-icon">{icon}</span>
-        <span className="side-label">{label}</span>
-        {c.unread > 0 && <span className="badge">{c.unread > 99 ? '99+' : c.unread}</span>}
-      </button>
-    </li>
-  );
+  // Red badge: mentions in channels, any unread in DMs. Other unread channel messages just show bold.
+  const item = (c, label, icon) => {
+    const badge = c.isDm ? c.unread : c.mentions;
+    return (
+      <li key={c.id}>
+        <button
+          className={`side-item ${c.id === activeId ? 'active' : ''} ${c.unread || c.mentions ? 'unread' : ''}`}
+          onClick={() => onSelect(c.id)}
+        >
+          <span className="side-icon">{icon}</span>
+          <span className="side-label">{label}</span>
+          {badge > 0 && <span className="badge">{badge > 99 ? '99+' : badge}</span>}
+        </button>
+      </li>
+    );
+  };
 
   return (
     <aside className="sidebar">
@@ -39,6 +45,22 @@ export default function Sidebar({
         <div className="side-logo">F</div>
         <span>{APP_NAME}</span>
       </div>
+
+      <form
+        className="side-search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSearch(query);
+        }}
+      >
+        <input
+          type="search"
+          placeholder="Search messages"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="Search messages"
+        />
+      </form>
 
       <nav className="side-scroll">
         <div className="side-section">

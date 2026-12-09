@@ -1,11 +1,12 @@
 # Flexo Chat
 
-An internal, Slack-style messaging app for the company. It has real-time channels, private channels, direct messages, unread counts, presence, typing indicators, and desktop notifications.
+An internal, Slack-style messaging app for the company. It has real-time channels, private channels, direct messages, threads, reactions, file sharing, @mentions, search, presence, and desktop notifications.
 
-**Stack:** Node.js 22 + Express 5 + Socket.IO (server) · React 19 + Vite (client) · SQLite via Node's built-in `node:sqlite` (no native build tools needed).
+**Stack:** Node.js 22 + Express 5 + Socket.IO (server) · React 19 + Vite (client) · SQLite via Node's built-in `node:sqlite`, including its full-text search (no native build tools needed).
 
-## Features (MVP)
+## Features
 
+**Basics**
 - Sign up and sign in with work email and password (bcrypt hashes, 30-day JWT sessions)
 - Optionally limit sign-ups to one company email domain
 - `#general` channel that everyone joins automatically
@@ -13,9 +14,30 @@ An internal, Slack-style messaging app for the company. It has real-time channel
 - Private channels: hidden from browse, invite-only ("Add people")
 - 1:1 direct messages (click anyone's name to message them)
 - Real-time messages, plus editing and deleting your own messages
-- Unread badges, a total unread count in the tab title, and desktop notifications
 - Online presence dots and "X is typing…"
 - Older history loads as you scroll up; messages grouped by sender and day; links are clickable
+
+**Threads.** Hover a message and click **💬 Reply** to discuss it in a side panel. The message then shows "3 replies · last reply 10:42". Replies don't add to the channel's unread count. You get a notification when someone replies in a thread you started or replied in.
+
+**Reactions.** Hover a message and click **😊**, then pick from 12 emojis. Click a reaction to add or remove yours; hover it to see who reacted.
+
+**Files and images**
+- Attach with 📎, drag and drop onto the conversation, or paste a screenshot.
+- Images show inline; click one to view it full size. Other files show as a download card.
+- Up to 25 MB per file (set with `MAX_UPLOAD_MB`). Program and script files (`.exe`, `.bat`, `.ps1`, `.js`, etc.) are blocked.
+- Download links are signed and expire after 1–2 days, and only images and PDFs open in the browser. Everything else is downloaded, which prevents a malicious upload from running as a web page.
+- Files are stored in `server/data/uploads/`.
+
+**@mentions**
+- Type `@` to pick a person. Mentions are highlighted, and messages that mention you get a yellow bar.
+- `@channel` or `@here` notifies everyone in the channel.
+- Sidebar: a red badge counts mentions (and all unread DMs); other unread channels just show in bold.
+- Desktop notifications fire for DMs, mentions and thread replies, not for every channel message.
+
+**Search**
+- Use the box at the top of the sidebar. It searches every channel and DM you're a member of.
+- Filters: `in:#sales`, `from:@maria`. Results highlight the matched words.
+- Click a result to jump to the message in context; **Jump to latest** takes you back.
 
 ## Run it
 
@@ -67,7 +89,8 @@ npm run seed:demo -- --remove
 | `ALLOWED_EMAIL_DOMAIN` | *(none)* | e.g. `yourcompany.com`: only these emails can sign up |
 | `JWT_SECRET` | auto-generated in `server/data/jwt-secret` | Signs login tokens |
 | `TOKEN_TTL` | `30d` | How long a login lasts |
-| `DATA_DIR` | `server/data` | Where the SQLite database lives |
+| `DATA_DIR` | `server/data` | Where the SQLite database and uploaded files live |
+| `MAX_UPLOAD_MB` | `25` | Largest file people can share |
 
 Example:
 
@@ -75,7 +98,7 @@ Example:
 $env:ALLOWED_EMAIL_DOMAIN = 'yourcompany.com'; npm start
 ```
 
-**Back up `server/data/`**: it holds every message and account.
+**Back up `server/data/`**: it holds every message, account and uploaded file.
 
 ## Project layout
 
@@ -100,4 +123,4 @@ client/src/
 
 ## Possible next features
 
-File/image uploads · threads · emoji reactions · @mentions · message search · group DMs · password reset by email · Microsoft 365 / Google SSO · mobile-friendly layout / PWA.
+Group DMs · user groups (`@production`) · guest accounts · admin console · audit log · AI summaries · SAP Business One bot · huddles (calls) · password reset by email · Microsoft 365 / Google SSO · mobile-friendly layout / PWA.
