@@ -43,6 +43,22 @@ npm start
 
 Other people on the office network can connect at `http://<this-PC's-IP>:3000`. You may need to allow port 3000 through Windows Firewall.
 
+## Demo data
+
+Fill the app with 8 fictional employees, sample channels (`#announcements`, `#sales`, `#production`, `#warehouse`, private `#management`) and a few days of conversations:
+
+```powershell
+npm run seed:demo
+```
+
+Every demo person signs in with their `@demo.local` email (e.g. `maria.santos@demo.local`, `jose.reyes@demo.local`, `ramon.dela.cruz@demo.local`) and the password `FlexoDemo2026!` (set in `server/scripts/seed-demo.js`). Refresh the browser after seeding if the app is already open.
+
+**Before going live**, remove all demo people, their messages and the demo channels (real accounts are untouched):
+
+```powershell
+npm run seed:demo -- --remove
+```
+
 ## Configuration (environment variables)
 
 | Variable | Default | Purpose |
