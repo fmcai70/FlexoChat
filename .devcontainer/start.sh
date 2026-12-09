@@ -8,11 +8,20 @@ if curl -fsS http://localhost:3000/healthz >/dev/null 2>&1; then
   exit 0
 fi
 export TRUST_PROXY=true   # Codespaces forwards traffic through its own proxy
-nohup npm start > server/data/preview.log 2>&1 &
+# setsid fully detaches the app so it keeps running after this script ends.
+if [ ! -f client/dist/index.html ]; then
+  echo "App not built yet, building now…"
+  { [ -d node_modules ] || npm ci; } && npm run build || { echo "Build failed, see output above."; exit 1; }
+fi
+setsid nohup npm start > server/data/preview.log 2>&1 < /dev/null &
+disown || true
 for _ in $(seq 1 30); do
   curl -fsS http://localhost:3000/healthz >/dev/null 2>&1 && break
   sleep 1
 done
+if ! curl -fsS http://localhost:3000/healthz >/dev/null 2>&1; then
+  echo "Flexo Chat did not start. Last log lines:"; tail -20 server/data/preview.log; exit 1
+fi
 # Try to make the preview link shareable (works if the codespace token allows it).
 if [ -n "${CODESPACE_NAME:-}" ] && command -v gh >/dev/null; then
   gh codespace ports visibility 3000:public -c "$CODESPACE_NAME" >/dev/null 2>&1 \
